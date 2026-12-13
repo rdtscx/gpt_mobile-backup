@@ -202,7 +202,7 @@ object ChatDatabaseV2Migrations {
                             `created_at`
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
-                        arrayOf(
+                        arrayOf<Any>(
                             cursor.getInt(idIndex),
                             cursor.getInt(chatIdIndex),
                             cursor.getString(thoughtsIndex) ?: "",
@@ -408,6 +408,24 @@ object ChatDatabaseV2Migrations {
     val MIGRATION_10_11 = object : Migration(10, 11) {
         override fun migrate(db: SupportSQLiteDatabase) {
             COMPACTION_TABLE_MIGRATIONS.forEach(db::execSQL)
+        }
+    }
+
+    val MIGRATION_11_12 = object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE `platform_v2` ADD COLUMN `thinking_effort` TEXT NOT NULL DEFAULT 'medium'"
+            )
+            db.execSQL("ALTER TABLE `chats_v2` ADD COLUMN `thinking_effort` TEXT")
+        }
+    }
+
+    val MIGRATION_12_13 = object : Migration(12, 13) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `platform_v2` ADD COLUMN `supported_effort_levels` TEXT")
+            db.execSQL(
+                "ALTER TABLE `platform_v2` ADD COLUMN `effort_unsupported_models` TEXT NOT NULL DEFAULT ''"
+            )
         }
     }
 

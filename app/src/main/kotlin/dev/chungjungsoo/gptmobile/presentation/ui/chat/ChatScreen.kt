@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,12 +35,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -79,7 +74,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -111,6 +105,8 @@ import dev.chungjungsoo.gptmobile.data.database.entity.effectiveContent
 import dev.chungjungsoo.gptmobile.data.database.entity.effectiveRunId
 import dev.chungjungsoo.gptmobile.data.database.entity.effectiveThoughts
 import dev.chungjungsoo.gptmobile.data.database.entity.effectiveTimeline
+import dev.chungjungsoo.gptmobile.data.model.ThinkingEffortControlState
+import dev.chungjungsoo.gptmobile.data.model.thinkingEffortControlState
 import dev.chungjungsoo.gptmobile.util.isAssistantErrorMessage
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -334,11 +330,22 @@ fun ChatScreen(
                 }
             }
 
+            val effortPlatforms = chatViewModel.enabledPlatformsInChat.mapNotNull { uid ->
+                appAllPlatforms.find { it.uid == uid }?.let { platform ->
+                    resolvePlatformModel(platform, chatPlatformModels)
+                }
+            }
             ChatInputBox(
                 inputState = chatViewModel.question,
                 chatEnabled = canUseChat,
                 sendButtonEnabled = isIdle,
                 isRunning = !isIdle,
+                thinkingEffortState = if (chatRoom.id < 0) {
+                    null
+                } else {
+                    thinkingEffortControlState(effortPlatforms, chatRoom.thinkingEffort)
+                },
+                onThinkingEffortSelected = chatViewModel::updateThinkingEffort,
                 selectedAttachments = selectedAttachments,
                 onFileSelected = { filePath -> chatViewModel.addSelectedFile(filePath) },
                 onFileRemoved = { filePath -> chatViewModel.removeSelectedFile(filePath) },
@@ -456,14 +463,10 @@ fun ChatScreen(
         if (isSelectTextSheetOpen) {
             val selectedText by chatViewModel.selectedText.collectAsStateWithLifecycle()
             ModalBottomSheet(onDismissRequest = chatViewModel::closeSelectTextSheet) {
-                SelectionContainer(
-                    modifier = Modifier
-                        .padding(24.dp)
-                        .heightIn(min = 200.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(selectedText)
-                }
+                SelectableMessageText(
+                    text = selectedText,
+                    modifier = Modifier.padding(24.dp)
+                )
             }
         }
     }
@@ -617,11 +620,7 @@ private fun ChatMessagePair(
     }
 }
 
-private fun chatMessagePairKey(message: MessageV2, index: Int): String = if (message.id > 0) {
-    "message-${message.id}"
-} else {
-    "message-${message.createdAt}-$index"
-}
+private fun chatMessagePairKey(message: MessageV2, index: Int): String = "turn-${message.createdAt}-$index"
 
 internal fun shouldShowReplyLoadingIndicator(
     isActiveMessage: Boolean,
@@ -832,6 +831,8 @@ fun ChatInputBox(
     chatEnabled: Boolean = true,
     sendButtonEnabled: Boolean = true,
     isRunning: Boolean = false,
+    thinkingEffortState: ThinkingEffortControlState? = null,
+    onThinkingEffortSelected: (String?) -> Unit = {},
     selectedAttachments: List<ChatAttachmentDraft> = emptyList(),
     onFileSelected: (String) -> Unit = {},
     onFileRemoved: (String) -> Unit = {},
@@ -842,8 +843,8 @@ fun ChatInputBox(
     val mergedStyle = localStyle.merge(TextStyle(color = LocalContentColor.current))
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val chatInputLineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5)
-    val hasQuestionText = inputState.text.isNotEmpty()
+    val draftFlush = remember { DraftFlushHandle() }
+    var hasQuestionText by remember { mutableStateOf(false) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -867,69 +868,77 @@ fun ChatInputBox(
         shadowElevation = 2.dp
     ) {
         Column {
+            thinkingEffortState?.let { state ->
+                ThinkingEffortControl(
+                    state = state,
+                    onSelect = onThinkingEffortSelected
+                )
+            }
             if (selectedAttachments.isNotEmpty()) {
                 FileThumbnailRow(
                     selectedAttachments = selectedAttachments,
                     onFileRemoved = onFileRemoved
                 )
             }
-            BasicTextField(
-                state = inputState,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = chatEnabled,
-                textStyle = mergedStyle,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                lineLimits = chatInputLineLimits,
-                decorator = { innerTextField ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            enabled = chatEnabled,
-                            onClick = { filePickerLauncher.launch("image/*") }
-                        ) {
-                            Icon(
-                                imageVector = ImageVector.vectorResource(R.drawable.ic_attach_file),
-                                contentDescription = stringResource(R.string.attach_file)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 8.dp)
-                        ) {
-                            if (inputState.text.isEmpty()) {
-                                Text(
-                                    modifier = Modifier.alpha(0.38f),
-                                    text = if (chatEnabled) stringResource(R.string.ask_a_question) else stringResource(R.string.some_platforms_disabled)
-                                )
-                            }
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                innerTextField()
-                            }
-                        }
-                        IconButton(
-                            enabled = isRunning || (chatEnabled && sendButtonEnabled && hasQuestionText),
-                            onClick = if (isRunning) onCancelButtonClick else onSendButtonClick
-                        ) {
-                            if (isRunning) {
-                                Icon(
-                                    imageVector = Icons.Filled.Stop,
-                                    contentDescription = stringResource(R.string.cancel_active_runs)
-                                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    enabled = chatEnabled,
+                    onClick = { filePickerLauncher.launch("image/*") }
+                ) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_attach_file),
+                        contentDescription = stringResource(R.string.attach_file)
+                    )
+                }
+                BoundedDraftEditor(
+                    state = inputState,
+                    enabled = chatEnabled,
+                    textStyle = mergedStyle,
+                    flushHandle = draftFlush,
+                    onHasTextChange = { hasQuestionText = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 8.dp),
+                    placeholder = {
+                        Text(
+                            modifier = Modifier.alpha(0.38f),
+                            text = if (chatEnabled) {
+                                stringResource(R.string.ask_a_question)
                             } else {
-                                Icon(
-                                    imageVector = ImageVector.vectorResource(id = R.drawable.ic_send),
-                                    contentDescription = stringResource(R.string.send)
-                                )
+                                stringResource(R.string.some_platforms_disabled)
                             }
+                        )
+                    }
+                )
+                IconButton(
+                    enabled = isRunning || (chatEnabled && sendButtonEnabled && hasQuestionText),
+                    onClick = if (isRunning) {
+                        onCancelButtonClick
+                    } else {
+                        {
+                            draftFlush.flush(inputState)
+                            onSendButtonClick()
                         }
                     }
+                ) {
+                    if (isRunning) {
+                        Icon(
+                            imageVector = Icons.Filled.Stop,
+                            contentDescription = stringResource(R.string.cancel_active_runs)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(id = R.drawable.ic_send),
+                            contentDescription = stringResource(R.string.send)
+                        )
+                    }
                 }
-            )
+            }
         }
     }
 }
