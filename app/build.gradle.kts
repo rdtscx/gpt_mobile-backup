@@ -21,19 +21,24 @@ plugins {
 
 val npuExpectedNames = setOf("libnpu_dispatch_google_tensor.so")
 val npuRoot = rootProject.file("third_party/npu")
+val localDebugNdkVersion = providers.fileContents(rootProject.layout.projectDirectory.file("local-debug-ndk-version.txt"))
+    .asText.orNull?.trim()?.takeIf { it.isNotEmpty() }
+val hasStagedNpuLibraries = npuExpectedNames.all { npuRoot.resolve("jni/arm64-v8a/$it").isFile }
+val debugJniRoot = npuRoot.resolve("cache/debug-jni")
+val useDebugDispatch = !hasStagedNpuLibraries && debugJniRoot.isDirectory
 
 extensions.configure<ApplicationExtension> {
     namespace = "dev.chungjungsoo.gptmobile"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
-    ndkVersion = "28.2.13676358"
+    ndkVersion = localDebugNdkVersion ?: "28.2.13676358"
 
     defaultConfig {
         applicationId = "dev.chungjungsoo.gptmobile"
         minSdk = 31
         targetSdk = 37
-        versionCode = 25
-        versionName = "0.9.1"
+        versionCode = 26
+        versionName = "0.10.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -67,6 +72,7 @@ extensions.configure<ApplicationExtension> {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -101,7 +107,8 @@ extensions.configure<ApplicationExtension> {
             }
         }
     }
-    sourceSets.getByName("main").jniLibs.srcDir(npuRoot.resolve("jni"))
+    sourceSets.getByName("release").jniLibs.srcDir(npuRoot.resolve("jni"))
+    sourceSets.getByName("debug").jniLibs.srcDir(if (useDebugDispatch) debugJniRoot else npuRoot.resolve("jni"))
     sourceSets.getByName("main").assets.srcDir(npuRoot.resolve("notices"))
 }
 
@@ -213,10 +220,9 @@ tasks.configureEach {
     }
 }
 
-val verifyNpuLibraries by tasks.registering {
-    val jniRoot = npuRoot.resolve("jni")
+fun registerNpuVerification(taskName: String, jniRoot: File, manifest: String) = tasks.register(taskName) {
     val npuDirectory = jniRoot.resolve("arm64-v8a")
-    val checksumManifest = npuRoot.resolve("native-sha256.json")
+    val checksumManifest = npuRoot.resolve(manifest)
     doLast {
         check(checksumManifest.isFile) { "NPU checksum manifest is missing." }
         val checksums = groovy.json.JsonSlurper().parse(checksumManifest) as? Map<*, *>
@@ -227,7 +233,7 @@ val verifyNpuLibraries by tasks.registering {
             check(name == File(name).name) { "Invalid NPU library name: $name" }
             val library = npuDirectory.resolve(name)
             check(library.isFile) {
-                "NPU library $name is missing. Run python3 scripts/prepare_npu_runtime.py before assembling the APK."
+                "NPU library $name is missing. See third_party/npu/README.md for staging instructions."
             }
             val digest = MessageDigest.getInstance("SHA-256")
             library.inputStream().use { input ->
@@ -251,6 +257,11 @@ val verifyNpuLibraries by tasks.registering {
         }
     }
 }
+val verifyNpuLibraries = registerNpuVerification("verifyNpuLibraries", npuRoot.resolve("jni"), "native-sha256.json")
+val verifyDebugDispatch = registerNpuVerification("verifyDebugDispatch", debugJniRoot, "debug-apk-sha256.json")
+
 tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("NativeLibs")) dependsOn(verifyNpuLibraries)
+    if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
+        dependsOn(if (name.startsWith("mergeDebug") && useDebugDispatch) verifyDebugDispatch else verifyNpuLibraries)
+    }
 }
